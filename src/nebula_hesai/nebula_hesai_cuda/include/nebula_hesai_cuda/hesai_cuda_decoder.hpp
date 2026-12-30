@@ -45,7 +45,7 @@ struct CudaDecodedScan
   cudaStream_t stream{nullptr};
 };
 
-/// @brief OT128 (Pandar128E4X) decoder that generates the points on the GPU.
+/// @brief OT128 (Pandar128E4X) and JT128 decoder that generates the points on the GPU.
 ///
 /// The packet bookkeeping stays on the CPU and is the same code as in HesaiDecoder: packet parsing,
 /// functional safety, packet loss and IMU decoding, and the scan cutter, which runs once per block.
@@ -54,7 +54,7 @@ struct CudaDecodedScan
 /// and the scan is handed out in GPU memory.
 ///
 /// Not supported (see unsupported_reason()): the blockage mask and the downsample mask filters.
-class HesaiCudaDecoder128E4X : public HesaiScanDecoder
+class HesaiCudaDecoder : public HesaiScanDecoder
 {
 public:
   using cuda_pointcloud_callback_t =
@@ -63,7 +63,7 @@ public:
   /// @return Why this configuration cannot be decoded on the GPU, or nullopt if it can
   static std::optional<std::string> unsupported_reason(const HesaiSensorConfiguration & config);
 
-  HesaiCudaDecoder128E4X(
+  HesaiCudaDecoder(
     const std::shared_ptr<const HesaiSensorConfiguration> & sensor_configuration,
     const std::shared_ptr<const HesaiCalibrationConfigurationBase> & calibration_configuration,
     const std::shared_ptr<loggers::Logger> & logger,
@@ -71,7 +71,7 @@ public:
     FunctionalSafetyDecoderBase::stuck_cb_t stuck_cb = nullptr,
     FunctionalSafetyDecoderBase::status_cb_t status_cb = nullptr,
     PacketLossDetectorBase::lost_cb_t lost_cb = nullptr, ImuDecoderBase::imu_cb_t imu_cb = nullptr);
-  ~HesaiCudaDecoder128E4X() override;
+  ~HesaiCudaDecoder() override;
 
   /// Scans in host memory (copied back from the GPU), e.g. for comparing with the CPU decoder
   void set_pointcloud_callback(pointcloud_callback_t callback) override;
@@ -83,6 +83,8 @@ public:
 
 private:
   struct Impl;
+  template <typename SensorT>
+  struct SensorImpl;
   std::unique_ptr<Impl> impl_;
 };
 

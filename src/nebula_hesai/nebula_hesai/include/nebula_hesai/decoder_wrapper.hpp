@@ -47,7 +47,7 @@ struct CUstream_st;
 
 namespace nebula::drivers
 {
-class HesaiCudaDecoder128E4X;
+class HesaiCudaDecoder;
 struct CudaDecodedScan;
 }  // namespace nebula::drivers
 
@@ -185,11 +185,11 @@ private:
   std::shared_ptr<drivers::HesaiDriver> driver_ptr_;
   std::mutex mtx_driver_ptr_;
 
-  /// use_cuda_decoder: OT128 points are generated on the GPU and `pandar_points` goes over
+  /// use_cuda_decoder: OT128 and JT128 points are generated on the GPU and `pandar_points` goes over
   /// cuda_blackboard. Only when nebula_hesai was built with CUDA (nebula_hesai_cuda).
   bool use_cuda_decoder_{false};
   /// Replaces driver_ptr_ while the configuration is supported by the CUDA decoder
-  std::shared_ptr<drivers::HesaiCudaDecoder128E4X> cuda_decoder_;
+  std::shared_ptr<drivers::HesaiCudaDecoder> cuda_decoder_;
   std::shared_ptr<cuda_blackboard::CudaBlackboardPublisher<cuda_blackboard::CudaPointCloud2>>
     cuda_points_pub_;
 

@@ -48,8 +48,8 @@ ament_target_dependencies(
   sync_tooling_msgs
   rclcpp_components)
 
-# use_cuda_decoder: OT128 points generated on the GPU and published over cuda_blackboard. Built only
-# where both are available; otherwise the parameter falls back to the CPU decoder.
+# use_cuda_decoder: OT128 and JT128 points generated on the GPU and published over cuda_blackboard.
+# Built only where both are available; otherwise the parameter falls back to the CPU decoder.
 find_package(nebula_hesai_cuda QUIET)
 find_package(cuda_blackboard QUIET)
 if(TARGET nebula_hesai_cuda::nebula_hesai_cuda AND cuda_blackboard_FOUND)

@@ -3,7 +3,7 @@
 <package format="3">
   <name>nebula_hesai_cuda</name>
   <version>1.1.1</version>
-  <description>Nebula Hesai decoders that generate the points on the GPU (OT128)</description>
+  <description>Nebula Hesai decoders that generate the points on the GPU (OT128, JT128)</description>
   <maintainer email="koroglu@robeff.com">Robeff Technology</maintainer>
 
   <license>Apache 2</license>

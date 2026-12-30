@@ -23,7 +23,8 @@
 namespace nebula::drivers::cuda
 {
 
-/// Pandar128E4X (OT128): 2 blocks of 128 channels per packet, at most 2 returns, 0.01 deg azimuth
+/// Pandar128E4X (OT128) and PandarJT128: 2 blocks of 128 channels per packet, at most 2 returns,
+/// 0.01 deg azimuth
 constexpr int k_n_channels = 128;
 constexpr int k_n_blocks = 2;
 constexpr int k_max_returns = 2;
@@ -65,7 +66,7 @@ struct CudaPacket
   /// Per block: index of the firing time offset table (see k_n_time_tables)
   std::uint8_t time_table_index[k_n_blocks];
   std::uint8_t reserved[3];
-  /// Unit3B: distance (uint16, little endian) and reflectivity, per block and channel
+  /// Distance (uint16, little endian) and reflectivity, per block and channel
   std::uint8_t units[k_n_blocks][k_n_channels][3];
 };
 

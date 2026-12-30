@@ -23,6 +23,7 @@
 #include <nebula_core_decoders/scan_cutter.hpp>
 #include <nebula_hesai_decoders/decoders/hesai_packet.hpp>
 #include <nebula_hesai_decoders/decoders/pandar_128e4x.hpp>
+#include <nebula_hesai_decoders/decoders/pandar_jt128.hpp>
 
 #include <cuda_runtime_api.h>
 
@@ -47,19 +48,6 @@ namespace nebula::drivers
 namespace
 {
 
-using SensorT = Pandar128E4X;
-using packet_t = SensorT::packet_t;
-using unit_t = packet_t::body_t::block_t::unit_t;
-
-static_assert(packet_t::n_channels == cuda::k_n_channels);
-static_assert(packet_t::n_blocks == cuda::k_n_blocks);
-static_assert(packet_t::max_returns == cuda::k_max_returns);
-static_assert(packet_t::degree_subdivisions * 360 == cuda::k_n_azimuths);
-static_assert(sizeof(unit_t) == 3, "CudaPacket stores Unit3B as 3 bytes");
-static_assert(
-  sizeof(cuda::CudaPacket::units[0]) == sizeof(packet_t::body_t::block_t::units),
-  "CudaPacket must hold one block's units as they are in the packet");
-
 // The kernel writes CudaPoint; the wrapper publishes it as NebulaPoint
 static_assert(sizeof(cuda::CudaPoint) == sizeof(NebulaPoint));
 static_assert(offsetof(cuda::CudaPoint, x) == offsetof(NebulaPoint, x));
@@ -74,7 +62,8 @@ static_assert(offsetof(cuda::CudaPoint, distance) == offsetof(NebulaPoint, dista
 static_assert(offsetof(cuda::CudaPoint, time_stamp) == offsetof(NebulaPoint, time_stamp));
 
 /// Pandar128E4X's operational state for high resolution mode (private in the sensor definition).
-/// Every other state uses the static firing time table.
+/// Every other state uses the static firing time table. Sensors whose firing times do not depend on
+/// the operational or azimuth state (JT128) get the same offsets in all of a return mode's tables.
 constexpr uint8_t k_operational_state_high_resolution = 0;
 
 int time_table_index(int n_returns, uint8_t operational_state, uint8_t azimuth_state)
@@ -84,12 +73,54 @@ int time_table_index(int n_returns, uint8_t operational_state, uint8_t azimuth_s
   return (returns_index * 2 + state_index) * 4 + (azimuth_state & 0b11);
 }
 
+/// Copies one block's distances and reflectivities, i.e. the units without what the kernel ignores
+template <typename BlockT>
+void copy_units(const BlockT & block, std::uint8_t (&out)[cuda::k_n_channels][3])
+{
+  using unit_t = typename BlockT::unit_t;
+  static_assert(offsetof(unit_t, distance) == 0 && offsetof(unit_t, reflectivity) == 2);
+
+  if constexpr (sizeof(unit_t) == 3) {
+    static_assert(sizeof(out) == sizeof(block.units));
+    std::memcpy(out, block.units, sizeof(out));
+  } else {
+    const auto * in = reinterpret_cast<const std::uint8_t *>(block.units);
+    for (size_t channel_id = 0; channel_id < cuda::k_n_channels; ++channel_id) {
+      std::memcpy(out[channel_id], in + channel_id * sizeof(unit_t), 3);
+    }
+  }
+}
+
 }  // namespace
 
-struct HesaiCudaDecoder128E4X::Impl
+/// The part of the decoder that does not depend on the sensor
+struct HesaiCudaDecoder::Impl
 {
+  pointcloud_callback_t pointcloud_callback;
+  cuda_pointcloud_callback_t cuda_pointcloud_callback;
+
+  Impl() = default;
+  virtual ~Impl() = default;
+  Impl(const Impl &) = delete;
+  Impl & operator=(const Impl &) = delete;
+
+  virtual PacketDecodeResult unpack(const std::vector<uint8_t> & raw_packet) = 0;
+};
+
+template <typename SensorT>
+struct HesaiCudaDecoder::SensorImpl : public HesaiCudaDecoder::Impl
+{
+  using packet_t = typename SensorT::packet_t;
+  using unit_t = typename packet_t::body_t::block_t::unit_t;
+
+  static_assert(packet_t::n_channels == cuda::k_n_channels);
+  static_assert(packet_t::n_blocks == cuda::k_n_blocks);
+  static_assert(packet_t::max_returns == cuda::k_max_returns);
+  static_assert(packet_t::degree_subdivisions * 360 == cuda::k_n_azimuths);
+
   /// Packets kept for the scans that are not cut yet. One 10 Hz scan is 1800 packets in single
-  /// return and 3600 in dual return mode; two scans can be open at the cut.
+  /// return and 3600 in dual return mode on the OT128, fewer on the JT128; two scans can be open at
+  /// the cut.
   static constexpr uint64_t k_ring_size = 16384;
   static constexpr std::chrono::seconds k_log_interval{5};
 
@@ -104,15 +135,12 @@ struct HesaiCudaDecoder128E4X::Impl
   std::shared_ptr<const HesaiSensorConfiguration> sensor_configuration;
   std::shared_ptr<loggers::Logger> logger;
   SensorT sensor{};
-  SensorT::angle_corrector_t angle_corrector;
+  typename SensorT::angle_corrector_t angle_corrector;
   ScanCutter<packet_t::n_channels, float> scan_cutter;
 
   std::shared_ptr<FunctionalSafetyDecoderTypedBase<packet_t>> functional_safety_decoder;
   std::shared_ptr<PacketLossDetectorTypedBase<packet_t>> packet_loss_detector;
   std::shared_ptr<ImuDecoderTypedBase<packet_t>> imu_decoder;
-
-  pointcloud_callback_t pointcloud_callback;
-  cuda_pointcloud_callback_t cuda_pointcloud_callback;
 
   std::unique_ptr<cuda::CudaScanBuilder> builder;
   cuda::CudaPacket * ring{nullptr};
@@ -130,7 +158,7 @@ struct HesaiCudaDecoder128E4X::Impl
   std::chrono::steady_clock::time_point last_malformed_packet_log{};
   std::chrono::steady_clock::time_point last_overflow_log{};
 
-  Impl(
+  SensorImpl(
     const std::shared_ptr<const HesaiSensorConfiguration> & config,
     const std::shared_ptr<const HesaiCalibrationConfiguration> & calibration,
     const std::shared_ptr<loggers::Logger> & logger_in)
@@ -146,10 +174,7 @@ struct HesaiCudaDecoder128E4X::Impl
     ring = cuda::CudaScanBuilder::allocate_host(k_ring_size);
   }
 
-  ~Impl() { cuda::CudaScanBuilder::free_host(ring); }
-
-  Impl(const Impl &) = delete;
-  Impl & operator=(const Impl &) = delete;
+  ~SensorImpl() override { cuda::CudaScanBuilder::free_host(ring); }
 
   /// Builds the kernel's lookup tables from the same functions the CPU decoder calls per point
   std::unique_ptr<cuda::CudaScanBuilder> make_builder()
@@ -308,8 +333,7 @@ struct HesaiCudaDecoder128E4X::Impl
       slot.azimuth[block_id] = static_cast<uint16_t>(packet.body.blocks[block_id].get_azimuth());
       slot.time_table_index[block_id] = static_cast<uint8_t>(time_table_index(
         n_returns, packet.tail.operational_state, packet.tail.get_azimuth_state(block_id)));
-      std::memcpy(
-        slot.units[block_id], packet.body.blocks[block_id].units, sizeof(slot.units[block_id]));
+      copy_units(packet.body.blocks[block_id], slot.units[block_id]);
     }
     current_packet_timestamp_ns = sensor.get_packet_timestamp_ns(packet);
   }
@@ -402,7 +426,7 @@ struct HesaiCudaDecoder128E4X::Impl
       sensor.get_earliest_point_time_offset_for_block(current_block_id, packet);
   }
 
-  PacketDecodeResult unpack(const std::vector<uint8_t> & raw_packet)
+  PacketDecodeResult unpack(const std::vector<uint8_t> & raw_packet) override
   {
     util::Stopwatch decode_watch;
     callback_time_ns = 0;
@@ -449,11 +473,13 @@ struct HesaiCudaDecoder128E4X::Impl
   }
 };
 
-std::optional<std::string> HesaiCudaDecoder128E4X::unsupported_reason(
+std::optional<std::string> HesaiCudaDecoder::unsupported_reason(
   const HesaiSensorConfiguration & config)
 {
-  if (config.sensor_model != SensorModel::HESAI_PANDAR128_E4X) {
-    return "the CUDA decoder only supports the OT128 (Pandar128E4X)";
+  if (
+    config.sensor_model != SensorModel::HESAI_PANDAR128_E4X &&
+    config.sensor_model != SensorModel::HESAI_PANDARJT128) {
+    return "the CUDA decoder only supports the OT128 (Pandar128E4X) and the JT128 (PandarJT128)";
   }
   if (config.downsample_mask_path) {
     return "the downsample mask filter is not supported by the CUDA decoder";
@@ -464,7 +490,7 @@ std::optional<std::string> HesaiCudaDecoder128E4X::unsupported_reason(
   return std::nullopt;
 }
 
-HesaiCudaDecoder128E4X::HesaiCudaDecoder128E4X(
+HesaiCudaDecoder::HesaiCudaDecoder(
   const std::shared_ptr<const HesaiSensorConfiguration> & sensor_configuration,
   const std::shared_ptr<const HesaiCalibrationConfigurationBase> & calibration_configuration,
   const std::shared_ptr<loggers::Logger> & logger, FunctionalSafetyDecoderBase::alive_cb_t alive_cb,
@@ -473,7 +499,7 @@ HesaiCudaDecoder128E4X::HesaiCudaDecoder128E4X(
   ImuDecoderBase::imu_cb_t imu_cb)
 {
   if (!sensor_configuration) {
-    throw std::runtime_error("HesaiCudaDecoder128E4X needs a sensor configuration");
+    throw std::runtime_error("HesaiCudaDecoder needs a sensor configuration");
   }
   if (auto reason = unsupported_reason(*sensor_configuration)) {
     throw std::runtime_error(*reason);
@@ -481,45 +507,57 @@ HesaiCudaDecoder128E4X::HesaiCudaDecoder128E4X(
   auto calibration =
     std::dynamic_pointer_cast<const HesaiCalibrationConfiguration>(calibration_configuration);
   if (!calibration) {
-    throw std::runtime_error("HesaiCudaDecoder128E4X needs a HesaiCalibrationConfiguration");
+    throw std::runtime_error("HesaiCudaDecoder needs a HesaiCalibrationConfiguration");
   }
 
-  impl_ = std::make_unique<Impl>(sensor_configuration, calibration, logger);
+  auto make_impl = [&](auto sensor) -> std::unique_ptr<Impl> {
+    using SensorT = decltype(sensor);
+    using packet_t = typename SensorT::packet_t;
+    auto impl = std::make_unique<SensorImpl<SensorT>>(sensor_configuration, calibration, logger);
 
-  // As in HesaiDriver::initialize_decoder
-  if constexpr (hesai_packet::HasFunctionalSafety<packet_t>::value) {
-    auto decoder =
-      std::make_shared<FunctionalSafetyDecoder<packet_t>>(sensor_configuration->rotation_speed);
-    decoder->set_alive_callback(std::move(alive_cb));
-    decoder->set_stuck_callback(std::move(stuck_cb));
-    decoder->set_status_callback(std::move(status_cb));
-    impl_->functional_safety_decoder = decoder;
-  }
-  if constexpr (hesai_packet::HasPacketLossDetection<packet_t>::value) {
-    auto detector = std::make_shared<PacketLossDetector<packet_t>>();
-    detector->set_lost_callback(std::move(lost_cb));
-    impl_->packet_loss_detector = detector;
-  }
-  if constexpr (hesai_packet::HasImu<packet_t>::value) {
-    auto decoder = std::make_shared<ImuDecoder<packet_t>>();
-    decoder->set_imu_callback(std::move(imu_cb));
-    impl_->imu_decoder = decoder;
+    // As in HesaiDriver::initialize_decoder
+    if constexpr (hesai_packet::HasFunctionalSafety<packet_t>::value) {
+      auto decoder =
+        std::make_shared<FunctionalSafetyDecoder<packet_t>>(sensor_configuration->rotation_speed);
+      decoder->set_alive_callback(std::move(alive_cb));
+      decoder->set_stuck_callback(std::move(stuck_cb));
+      decoder->set_status_callback(std::move(status_cb));
+      impl->functional_safety_decoder = decoder;
+    }
+    if constexpr (hesai_packet::HasPacketLossDetection<packet_t>::value) {
+      auto detector = std::make_shared<PacketLossDetector<packet_t>>();
+      detector->set_lost_callback(std::move(lost_cb));
+      impl->packet_loss_detector = detector;
+    }
+    if constexpr (hesai_packet::HasImu<packet_t>::value) {
+      auto decoder = std::make_shared<ImuDecoder<packet_t>>();
+      decoder->set_imu_callback(std::move(imu_cb));
+      impl->imu_decoder = decoder;
+    }
+    return impl;
+  };
+
+  // unsupported_reason() has refused every other model
+  if (sensor_configuration->sensor_model == SensorModel::HESAI_PANDARJT128) {
+    impl_ = make_impl(PandarJT128{});
+  } else {
+    impl_ = make_impl(Pandar128E4X{});
   }
 }
 
-HesaiCudaDecoder128E4X::~HesaiCudaDecoder128E4X() = default;
+HesaiCudaDecoder::~HesaiCudaDecoder() = default;
 
-void HesaiCudaDecoder128E4X::set_pointcloud_callback(pointcloud_callback_t callback)
+void HesaiCudaDecoder::set_pointcloud_callback(pointcloud_callback_t callback)
 {
   impl_->pointcloud_callback = std::move(callback);
 }
 
-void HesaiCudaDecoder128E4X::set_cuda_pointcloud_callback(cuda_pointcloud_callback_t callback)
+void HesaiCudaDecoder::set_cuda_pointcloud_callback(cuda_pointcloud_callback_t callback)
 {
   impl_->cuda_pointcloud_callback = std::move(callback);
 }
 
-PacketDecodeResult HesaiCudaDecoder128E4X::unpack(const std::vector<uint8_t> & packet)
+PacketDecodeResult HesaiCudaDecoder::unpack(const std::vector<uint8_t> & packet)
 {
   return impl_->unpack(packet);
 }

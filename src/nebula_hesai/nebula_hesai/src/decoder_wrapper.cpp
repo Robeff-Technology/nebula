@@ -520,11 +520,11 @@ std::shared_ptr<drivers::HesaiDriver> HesaiDecoderWrapper::initialize_driver(
   cuda_decoder_.reset();
 #ifdef NEBULA_HESAI_WITH_CUDA
   if (use_cuda_decoder_) {
-    if (auto reason = drivers::HesaiCudaDecoder128E4X::unsupported_reason(*config)) {
+    if (auto reason = drivers::HesaiCudaDecoder::unsupported_reason(*config)) {
       RCLCPP_WARN_STREAM(logger_, "Decoding on the CPU: " << *reason);
     } else {
       RCLCPP_INFO(logger_, "Generating the points on the GPU (use_cuda_decoder)");
-      cuda_decoder_ = std::make_shared<drivers::HesaiCudaDecoder128E4X>(
+      cuda_decoder_ = std::make_shared<drivers::HesaiCudaDecoder>(
         config, calibration, std::make_shared<drivers::loggers::RclcppLogger>(logger_),
         std::move(alive_cb), std::move(stuck_cb), std::move(status_cb), std::move(lost_cb),
         std::move(imu_cb));
