@@ -17,6 +17,10 @@
 
 #include "nebula_hesai_cuda/cuda_scan_builder.hpp"
 
+// cub keeps the architecture it runs on in a variable that all libraries of the process share. After
+// one built for other architectures has set it, the memory sizes would not fit the kernels here. An
+// own namespace makes it an own variable.
+#define CUB_WRAPPED_NAMESPACE nebula_hesai_cuda_cub
 #include <cub/device/device_select.cuh>
 #include <cuda_runtime.h>
 
@@ -25,6 +29,8 @@
 
 namespace nebula::drivers::cuda
 {
+
+namespace cub = ::nebula_hesai_cuda_cub::cub;
 
 namespace
 {
