@@ -30,8 +30,27 @@
 
 namespace nebula::ros
 {
+namespace
+{
+/// Intra-process for the whole node, except with use_cuda_decoder: cuda_blackboard's publisher
+/// negotiates over transient_local topics, which node-wide intra-process does not allow, and
+/// enables intra-process on its point cloud publisher itself. The node's parameters do not exist
+/// yet here, so the setting is read from the overrides (as a container passes them).
+rclcpp::NodeOptions make_node_options(const rclcpp::NodeOptions & options)
+{
+  for (const auto & parameter : options.parameter_overrides()) {
+    if (
+      parameter.get_name() == "use_cuda_decoder" &&
+      parameter.get_type() == rclcpp::ParameterType::PARAMETER_BOOL && parameter.as_bool()) {
+      return rclcpp::NodeOptions(options).use_intra_process_comms(false);
+    }
+  }
+  return rclcpp::NodeOptions(options).use_intra_process_comms(true);
+}
+}  // namespace
+
 HesaiRosWrapper::HesaiRosWrapper(const rclcpp::NodeOptions & options)
-: rclcpp::Node("hesai_ros_wrapper", rclcpp::NodeOptions(options).use_intra_process_comms(true)),
+: rclcpp::Node("hesai_ros_wrapper", make_node_options(options)),
   wrapper_status_(Status::NOT_INITIALIZED),
   sensor_cfg_ptr_(nullptr),
   diagnostic_updater_general_((declare_parameter<bool>("diagnostic_updater.use_fqn", true), this)),
@@ -432,7 +451,15 @@ void HesaiRosWrapper::receive_scan_message_callback(
   for (auto & pkt : scan_msg->packets) {
     auto nebula_pkt_ptr = std::make_unique<nebula_msgs::msg::NebulaPacket>();
     nebula_pkt_ptr->stamp = pkt.stamp;
-    std::copy(pkt.data.begin(), pkt.data.end(), std::back_inserter(nebula_pkt_ptr->data));
+    // data is a fixed 1500-byte array; size is the datagram's real length. Copying all of it
+    // would turn short status datagrams into zero-padded "full" packets that the decoder then
+    // misreads. Bags whose size field was never set (0) keep the old behaviour.
+    const size_t n_bytes =
+      (pkt.size > 0 && pkt.size <= pkt.data.size()) ? pkt.size : pkt.data.size();
+    // One range copy: a back_inserter grows the vector byte by byte, ~10 M push_backs a second
+    // for a JT128's packet stream
+    nebula_pkt_ptr->data.assign(
+      pkt.data.begin(), pkt.data.begin() + static_cast<std::ptrdiff_t>(n_bytes));
 
     if (rclcpp::Time(pkt.stamp) < replay_state_->last_scan_timestamp_) {
       decoder_wrapper_->reset_decoder();
