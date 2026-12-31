@@ -191,7 +191,9 @@ CudaScanBuilder::CudaScanBuilder(
 : parameters_(parameters)
 {
   constexpr std::size_t n_angles = static_cast<std::size_t>(k_n_azimuths) * k_n_channels;
-  check(cudaStreamCreateWithFlags(&stream_, cudaStreamNonBlocking), "cudaStreamCreate");
+  // High priority: CenterPoint may run in the same container, and at the default priority every
+  // kernel of the decoder would queue behind the kernels of its network. CUDA clamps the value.
+  check(cudaStreamCreateWithPriority(&stream_, cudaStreamNonBlocking, -5), "cudaStreamCreate");
   azimuth_rad_ = upload(azimuth_rad, n_angles, "azimuth_rad");
   sin_azimuth_ = upload(sin_azimuth, n_angles, "sin_azimuth");
   cos_azimuth_ = upload(cos_azimuth, n_angles, "cos_azimuth");

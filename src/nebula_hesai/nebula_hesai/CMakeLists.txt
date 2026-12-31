@@ -56,7 +56,9 @@ if(TARGET nebula_hesai_cuda::nebula_hesai_cuda AND cuda_blackboard_FOUND)
   message(STATUS "CUDA decoder support is enabled")
   set(NEBULA_HESAI_WITH_CUDA ON)
   target_compile_definitions(hesai_ros_wrapper PRIVATE NEBULA_HESAI_WITH_CUDA)
-  target_include_directories(hesai_ros_wrapper SYSTEM
+  # First: the base image has an older copy of these headers in the include directory of the packages
+  # it was built with
+  target_include_directories(hesai_ros_wrapper BEFORE
                              PRIVATE ${cuda_blackboard_INCLUDE_DIRS})
   target_link_libraries(
     hesai_ros_wrapper PRIVATE nebula_hesai_cuda::nebula_hesai_cuda
